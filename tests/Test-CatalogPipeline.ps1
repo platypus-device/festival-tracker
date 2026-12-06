@@ -3,7 +3,7 @@ Import-Module (Join-Path $PSScriptRoot "..\src\FestivalTracker.psm1") -Force
 
 & (Get-Module FestivalTracker) {
     $saved = @{}
-    $names = @("Get-EnvValue", "Import-NotionCanonicalFilms", "Import-NotionSelections", "Import-NotionEvents", "Update-FilmMatches", "Update-FilmImdbDatasetRatings", "Update-FilmOmdbRatings", "Add-FirstAvailabilityEvents", "Sync-NotionState", "Write-JsonFile", "Read-JsonFile", "Update-NotionDatabaseSchemaProperties", "Get-NotionDatabasePages", "Sync-NotionCanonicalFilm")
+    $names = @("Get-EnvValue", "Import-NotionCanonicalFilms", "Import-NotionSelections", "Import-NotionEvents", "Update-FilmMatches", "Update-FilmImdbDatasetRatings", "Update-FilmOmdbRatings", "Add-FirstAvailabilityEvents", "Sync-NotionState", "Write-JsonFile", "Read-JsonFile", "Update-NotionDatabaseSchemaProperties", "Get-NotionDatabasePages", "Sync-NotionCanonicalFilm", "Get-FestivalLineupRecords")
     foreach ($name in $names) { $saved[$name] = (Get-Command $name).ScriptBlock }
     function Assert-Catalog { param([bool]$Condition, [string]$Message) if (-not $Condition) { throw "FAIL: $Message" }; Write-Host "PASS: $Message" }
     try {
@@ -26,6 +26,28 @@ Import-Module (Join-Path $PSScriptRoot "..\src\FestivalTracker.psm1") -Force
             Assert-Catalog ($result.films_count -eq 1 -and $result.new_events_count -eq 0) "$mode refreshes active canonical films without creating availability events"
             Assert-Catalog (($script:CatalogCalls -join ",") -eq "metadata,imdb,omdb,cache,notion") "$mode preserves metadata and rating updates and uses catalog-only persistence"
         }
+        function script:Import-NotionSelections {
+            $busan = New-FilmRecord -Title "Girl" -Director "Shu Qi" -Festival "Busan" -Region "South Korea" -SourceUrl "https://example.test/busan" -Year 2025
+            $busan.imdb_id = "tt38256117"
+            $busan.tmdb_id = 1198439
+            return @($busan)
+        }
+        function script:Get-FestivalLineupRecords {
+            return @(
+                (New-FilmRecord -Title "Girl" -Director "Shu Qi" -Festival "Busan" -Region "South Korea" -SourceUrl "https://example.test/busan" -Year 2025),
+                (New-FilmRecord -Title ("N{0}hai (Girl)" -f [char]0x00FC) -Director "Shu Qi" -Festival "Venice" -Region "Italy" -SourceUrl "https://example.test/venice" -Year 2025)
+            )
+        }
+        function script:Sync-NotionState {
+            param($Films, [switch]$EnsureNotionSchema, [switch]$CatalogOnly)
+            $script:GirlSelections = @($Films)
+        }
+        foreach ($mode in @("Lineups", "All")) {
+            Invoke-FestivalTracker -Mode $mode -UseNotion | Out-Null
+            $keys = @($script:GirlSelections | ForEach-Object { Get-CanonicalFilmKey -Film $_ } | Select-Object -Unique)
+            $festivals = @($script:GirlSelections | Select-Object -ExpandProperty festival | Sort-Object -Unique)
+            Assert-Catalog ($script:GirlSelections.Count -eq 2 -and ($festivals -join ",") -eq "Busan,Venice" -and $keys.Count -eq 1 -and $keys[0] -eq "tmdb:1357759") "$mode sends both Girl selections to one corrected film"
+        }
         $properties = ConvertTo-NotionCanonicalFilmProperties -Film $script:CatalogFilm -CatalogOnly
         Assert-Catalog (-not $properties.ContainsKey("Tracking Status") -and -not $properties.ContainsKey("First Available Date") -and -not $properties.ContainsKey("Last Checked") -and -not $properties.ContainsKey("Authorized Source URLs")) "catalog-only canonical patches leave historical availability properties untouched"
         $script:CatalogSchemaLabels = New-Object System.Collections.Generic.List[string]
@@ -45,6 +67,6 @@ Import-Module (Join-Path $PSScriptRoot "..\src\FestivalTracker.psm1") -Force
     }
     finally {
         foreach ($name in $saved.Keys) { Set-Item -Path "Function:script:$name" -Value $saved[$name] }
-        Remove-Variable -Scope Script -Name CatalogCalls, CatalogFilm, CatalogSchemaLabels -ErrorAction SilentlyContinue
+        Remove-Variable -Scope Script -Name CatalogCalls, CatalogFilm, CatalogSchemaLabels, GirlSelections -ErrorAction SilentlyContinue
     }
 }

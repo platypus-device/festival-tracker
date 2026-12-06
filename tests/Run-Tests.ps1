@@ -40,6 +40,31 @@ $mojibakeName = Repair-MojibakeText ("Caitlin {0}Sonny{1} SHIEH" -f (New-StringF
 $expectedSmartQuoteName = "Caitlin {0}Sonny{1} SHIEH" -f [char]0x201C, [char]0x201D
 Assert-Equal $expectedSmartQuoteName $mojibakeName "repairs mojibake smart quotes"
 
+$busanGirl = New-FilmRecord -Title "Girl" -Director "Shu Qi" -Festival "Busan" -Region "South Korea" -SourceUrl "https://example.test/busan" -Year 2025
+$veniceGirlTitle = "N{0}hai (Girl)" -f [char]0x00FC
+$veniceGirl = New-FilmRecord -Title $veniceGirlTitle -Director "Shu Qi" -Festival "Venice" -Region "Italy" -SourceUrl "https://example.test/venice" -Year 2025
+$anotherGirl = New-FilmRecord -Title "Girl" -Director "Hille Norden" -Festival "Busan" -Region "South Korea" -SourceUrl "https://example.test/other" -Year 2025
+$wrongYearGirl = New-FilmRecord -Title "Girl" -Director "Shu Qi" -Festival "Busan" -Region "South Korea" -SourceUrl "https://example.test/other-year" -Year 2026
+$busanGirl.imdb_id = "tt38256117"
+$busanGirl.tmdb_id = 1198439
+$busanGirl.overview = "Synopsis from the wrong film"
+$anotherGirl.imdb_id = "tt38256117"
+$anotherGirl.tmdb_id = 1198439
+$busanSelectionId = $busanGirl.id
+$veniceSelectionId = $veniceGirl.id
+Set-KnownFestivalFilmIdentity -Films @($busanGirl, $veniceGirl, $anotherGirl, $wrongYearGirl)
+Set-KnownFestivalFilmIdentity -Films @($busanGirl, $veniceGirl, $anotherGirl, $wrongYearGirl)
+Assert-Equal "tt33396536" $busanGirl.imdb_id "corrects the Busan Girl IMDb ID"
+Assert-Equal "tt33396536" $veniceGirl.imdb_id "pins the Venice Girl IMDb ID"
+Assert-Equal "" $busanGirl.overview "does not carry over the wrong film synopsis"
+Assert-Equal "tt38256117" $anotherGirl.imdb_id "does not change a different director's film with the same title"
+Assert-Equal "" $wrongYearGirl.imdb_id "does not change a selection from another year"
+Assert-Equal $busanSelectionId $busanGirl.id "preserves the Busan selection ID"
+Assert-Equal $veniceSelectionId $veniceGirl.id "preserves the Venice selection ID"
+$girlCanonicalFilms = @(Merge-CanonicalFilmRecords -Selections @($busanGirl, $veniceGirl))
+Assert-Equal 1 $girlCanonicalFilms.Count "groups both festival selections on a single film"
+Assert-Equal "tmdb:1357759" $girlCanonicalFilms[0].canonical_key "uses the verified TMDb key instead of the festival titles"
+
 $sameNotionPage = [pscustomobject]@{
     properties = [pscustomobject]@{
         "Film Title" = [pscustomobject]@{ type = "title"; title = @([pscustomobject]@{ plain_text = "Sample Film" }) }

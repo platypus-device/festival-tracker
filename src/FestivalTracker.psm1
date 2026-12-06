@@ -2911,6 +2911,34 @@ function Import-NotionEvents {
     return $events
 }
 
+function Set-KnownFestivalFilmIdentity {
+    param([object[]]$Films = @())
+
+    foreach ($film in $Films) {
+        if ($null -eq $film -or (Get-RecordPremiereYear -Film $film) -ne 2025) { continue }
+        $festival = [string](Get-ObjectProperty $film "festival" "")
+        $title = ConvertTo-NormalizedTitle (Get-ObjectProperty $film "title" "")
+        $director = ConvertTo-NormalizedTitle (Get-ObjectProperty $film "director" "")
+        if ($festival -notin @("Busan", "Venice") -or $title -notin @("girl", "nuhai girl") -or $director -ne "shu qi") { continue }
+
+        # Both official 2025 lineups list Shu Qi's film, not Hille Norden's Smalltown Girl.
+        $imdbId = [string](Get-ObjectProperty $film "imdb_id" "")
+        $tmdbId = ConvertTo-OptionalInt (Get-ObjectProperty $film "tmdb_id" $null)
+        if (($imdbId -and $imdbId -ne "tt33396536") -or ($tmdbId -gt 0 -and $tmdbId -ne 1357759)) {
+            foreach ($field in @("poster_url", "overview", "metadata_source", "rating_source", "imdb_rating_checked_at")) {
+                Set-RecordProperty -Record $film -Name $field -Value ""
+            }
+            foreach ($field in @("imdb_rating", "imdb_votes", "tmdb_rating", "release_year")) {
+                Set-RecordProperty -Record $film -Name $field -Value $null
+            }
+        }
+
+        Set-RecordProperty -Record $film -Name "imdb_id" -Value "tt33396536"
+        Set-RecordProperty -Record $film -Name "tmdb_id" -Value 1357759
+        Set-RecordProperty -Record $film -Name "match_confidence" -Value 1.0
+    }
+}
+
 function Get-CanonicalFilmKey {
     param([Parameter(Mandatory = $true)][object]$Film)
 
@@ -5268,7 +5296,9 @@ function Invoke-FestivalTracker {
     $lineupRecords = @()
     if ($Mode -eq "Lineups" -or $Mode -eq "All") {
         $lineupRecords = @(Get-FestivalLineupRecords -Config $config -RespectFestivalWindows:$RespectFestivalWindows)
+        Set-KnownFestivalFilmIdentity -Films $lineupRecords
         $films = @(Merge-FilmRecords -Existing $films -Incoming $lineupRecords)
+        Set-KnownFestivalFilmIdentity -Films $films
         Write-Host "Lineup sync found $($lineupRecords.Count) records; merged total is $($films.Count)."
     }
 
