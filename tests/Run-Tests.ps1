@@ -261,6 +261,81 @@ $sundanceNextDoubleDash = @(ConvertFrom-LineupHtml -Html $sundanceNextDoubleDash
 Assert-Equal 2 $sundanceNextDoubleDash.Count "parses Sundance NEXT double-dash entries"
 Assert-Equal "BLKNWS: Terms & Conditions" $sundanceNextDoubleDash[0].title "keeps Sundance NEXT first title"
 
+# Reduced HTML fixture for the Sundance source's inline splits, credits, and section boundaries.
+$sundance2026Html = @"
+<html><article>
+<p>The festival covers NEXT and U.S. DRAMATIC COMPETITION among other programs.</p>
+<h2>U.S. DRAMATIC COMPETITION</h2>
+<p><b>Josephine </b><span>/ U.S.A. (Direct</span><span>or, Screenwriter, and Producer: Beth de Ara&uacute;jo, Producers: Other Person) &mdash; Text.</span></p>
+<p>The Musical / U.S.A. (Director: Giselle Bonilla, Screenwriter and Producer: Alexander Heller) &mdash; Text.</p>
+<p>A Duo / U.S.A. (Directors, Screenwriters, and Producers: First Director, Second Director, Producers: Third Person) &mdash; Text.</p>
+<h2>U.S. DOCUMENTARY COMPETITION</h2>
+<p>Excluded Doc / U.S.A. (Director: Doc Maker) &mdash; Text.</p>
+<h2>WORLD CINEMA DRAMATIC COMPETITION</h2>
+<p>World Film / France (Director: World Maker) &mdash; A film about the NEXT generation.</p>
+<h2><strong>NEXT</strong></h2>
+<p>Introductory text with no final punctuation</p>
+<p>Film [a/b/c] / U.S.A. (Director: V<span>alerie Veatch</span>) &mdash; Text.</p>
+<h2>PREMIERES</h2>
+<p>Excluded Premiere / U.S.A. (Director: Another Maker) &mdash; Text.</p>
+</article></html>
+"@
+$sundance2026 = @(ConvertFrom-LineupHtml -Html $sundance2026Html -Festival "Sundance" -Region "United States" -SourceUrl "https://example.test/sundance" -Parser "sundance_article" -Year 2026)
+Assert-Equal 5 $sundance2026.Count "recognizes standalone Sundance section headings rather than mentions in prose"
+Assert-Equal 1 @($sundance2026 | Where-Object section -eq "NEXT").Count "keeps actual Sundance NEXT entries"
+Assert-Equal ("Beth de Ara{0}jo" -f [char]0x00FA) ($sundance2026 | Where-Object title -eq "Josephine").director "preserves words split across inline tags and decodes names"
+Assert-Equal "Giselle Bonilla" ($sundance2026 | Where-Object title -eq "The Musical").director "does not include compound writer-producer credits in Sundance directors"
+Assert-Equal "First Director, Second Director" ($sundance2026 | Where-Object title -eq "A Duo").director "preserves Sundance co-directors when roles share a credit"
+Assert-Equal "Valerie Veatch" ($sundance2026 | Where-Object title -eq "Film [a/b/c]").director "preserves Sundance title slashes and inline name fragments"
+
+& (Get-Module FestivalTracker) {
+    param($FixtureHtml)
+    $savedRequest = (Get-Command Invoke-TextRequest).ScriptBlock
+    try {
+        $script:SundanceFixtureHtml = $FixtureHtml
+        function script:Invoke-TextRequest { param($Url); return $script:SundanceFixtureHtml }
+        $source = [pscustomobject]@{
+            url = "https://example.test/sundance"
+            parser = "sundance_article"
+            year = 2026
+            expectedSectionCounts = [pscustomobject]@{
+                "U.S. DRAMATIC COMPETITION" = 3
+                "WORLD CINEMA DRAMATIC COMPETITION" = 1
+                "NEXT" = 1
+            }
+        }
+        $fixtureConfig = [pscustomobject]@{ festivals = @([pscustomobject]@{ name = "Sundance"; region = "United States"; sources = @($source) }) }
+        $accepted = @(Get-FestivalLineupRecords -Config $fixtureConfig)
+        if ($accepted.Count -ne 5) { throw "FAIL: Sundance rejects a source with correct counts" }
+        # Keep the total correct while making one selected section empty.
+        $script:SundanceFixtureHtml = $FixtureHtml.Replace('<h2><strong>NEXT</strong></h2>', '')
+        $sundanceWarnings = @()
+        $rejected = @(Get-FestivalLineupRecords -Config $fixtureConfig -WarningVariable sundanceWarnings -WarningAction SilentlyContinue)
+        if ($rejected.Count -ne 0 -or [string]$sundanceWarnings -notlike "*NEXT: expected 1, got 0*") {
+            throw "FAIL: a Sundance source with an empty required section must not produce records"
+        }
+        Write-Host "PASS: Sundance rejects broken section counts before merging, even when the total matches"
+    }
+    finally {
+        Set-Item -Path Function:script:Invoke-TextRequest -Value $savedRequest
+        Remove-Variable -Scope Script -Name SundanceFixtureHtml
+    }
+} $sundance2026Html
+
+$sundanceJosephine = New-FilmRecord -Title "Josephine" -Director "Beth de Araujo" -Festival "Sundance" -Year 2026 -SourceUrl "https://example.test/sundance"
+$berlinaleJosephine = New-FilmRecord -Title "Josephine" -Director "Beth de Araujo" -Festival "Berlinale" -Year 2026 -FilmYear 2025 -SourceUrl "https://example.test/berlinale"
+$sundanceMusical = New-FilmRecord -Title "The Musical" -Director "Giselle Bonilla" -Festival "Sundance" -Year 2026 -SourceUrl "https://example.test/sundance"
+$unrelatedJosephine = New-FilmRecord -Title "Josephine" -Director "Another Director" -Festival "Sundance" -Year 2026
+$josephineId = $sundanceJosephine.id
+1..2 | ForEach-Object {
+    Set-KnownFestivalFilmIdentity -Films @($sundanceJosephine, $berlinaleJosephine, $sundanceMusical, $unrelatedJosephine)
+    Assert-Equal "tmdb:1299329" (Get-CanonicalFilmKey -Film $sundanceJosephine) "links Sundance Josephine to the verified provider identity"
+    Assert-Equal "tmdb:1299329" (Get-CanonicalFilmKey -Film $berlinaleJosephine) "links Berlinale Josephine to the same identity despite a different film year"
+    Assert-Equal "tmdb:1579941" (Get-CanonicalFilmKey -Film $sundanceMusical) "keeps the canonical film identity for corrected Sundance credits"
+}
+Assert-Equal $josephineId $sundanceJosephine.id "known identity does not alter the Sundance selection ID"
+Assert-Equal $null $unrelatedJosephine.tmdb_id "does not pin a different Josephine"
+
 $veniceTextHtml = @"
 <html>
 <body>

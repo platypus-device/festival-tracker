@@ -298,13 +298,17 @@ function New-StableId {
 }
 
 function ConvertTo-PlainText {
-    param([Parameter(Mandatory = $true)][string]$Html)
+    param(
+        [Parameter(Mandatory = $true)][string]$Html,
+        [switch]$PreserveInlineAdjacency
+    )
 
     $text = $Html -replace '(?is)<script\b[^>]*>.*?</script>', ' '
     $text = $text -replace '(?is)<style\b[^>]*>.*?</style>', ' '
     $text = $text -replace '(?is)<noscript\b[^>]*>.*?</noscript>', ' '
     $text = $text -replace '(?i)</?(br|p|div|li|tr|td|th|h[1-6]|section|article|header)[^>]*>', "`n"
-    $text = $text -replace '<[^>]+>', ' '
+    $tagReplacement = if ($PreserveInlineAdjacency) { '' } else { ' ' }
+    $text = $text -replace '<[^>]+>', $tagReplacement
     $text = [System.Net.WebUtility]::HtmlDecode($text)
     $text = $text -replace "`r", "`n"
     $text = $text -replace "[`t ]+", " "
@@ -476,42 +480,35 @@ function ConvertFrom-SundanceText {
         "FAMILY MATINEE",
         "PARK CITY LEGACY"
     )
-    $normalized = ($Text -replace '\s+', ' ').Trim()
-    $programStart = $normalized.IndexOf("The 2025 Sundance Film Festival Feature Films are:", [System.StringComparison]::Ordinal)
-    if ($programStart -lt 0) {
-        $programStart = 0
-    }
-    foreach ($section in $allowedSections) {
-        $sectionStart = $normalized.IndexOf($section, $programStart, [System.StringComparison]::Ordinal)
-        if ($sectionStart -lt 0) {
-            continue
-        }
+    # Match standalone headings before collapsing whitespace. NEXT also appears in the introduction.
+    $headingAlternatives = ($allSections | ForEach-Object {
+        (($_ -split ' ') | ForEach-Object { [regex]::Escape($_) }) -join '[^\S\r\n]+'
+    }) -join '|'
+    $headings = [regex]::Matches($Text, "(?m)^[^\S\r\n]*(?<section>$headingAlternatives)[^\S\r\n]*\r?$")
+    $role = '(?:Direct\s*ors?|Screenwriters?|Writers?|Producers?|Executive Producers?|Co-Producers?|Co-Directors?)'
+    $roleLabel = "$role(?:(?:[ ,]+(?:and[ ]+)?|[ ]*&[ ]*)$role)*"
+    for ($i = 0; $i -lt $headings.Count; $i++) {
+        $heading = $headings[$i]
+        $section = ($heading.Groups["section"].Value -replace '\s+', ' ')
+        if ($section -notin $allowedSections) { continue }
 
-        $segmentStart = $sectionStart + $section.Length
-        $segmentEnd = $normalized.Length
-        foreach ($candidate in $allSections) {
-            if ($candidate -eq $section) {
-                continue
-            }
-            $candidateIndex = $normalized.IndexOf($candidate, $segmentStart, [System.StringComparison]::Ordinal)
-            if ($candidateIndex -ge 0 -and $candidateIndex -lt $segmentEnd) {
-                $segmentEnd = $candidateIndex
-            }
-        }
-
-        $segment = $normalized.Substring($segmentStart, $segmentEnd - $segmentStart)
-        $pattern = '(?<title>[^/]{2,160})\s*/\s*(?<countries>[^()]{2,180})\s+\((?<credits>.+?)\)\s*[\u2013\u2014-]+'
-        foreach ($match in [regex]::Matches($segment, $pattern, [System.Text.RegularExpressions.RegexOptions]::Singleline)) {
-            $title = ($match.Groups["title"].Value -replace '\s+', ' ').Trim()
-            $lastSentence = $title.LastIndexOf(". ")
-            if ($lastSentence -ge 0 -and $lastSentence -lt ($title.Length - 2)) {
-                $title = $title.Substring($lastSentence + 2).Trim()
-            }
-            $title = Repair-MojibakeText ($title -replace '\s+', ' ')
+        $segmentStart = $heading.Index + $heading.Length
+        $segmentEnd = if ($i + 1 -lt $headings.Count) { $headings[$i + 1].Index } else { $Text.Length }
+        $segment = $Text.Substring($segmentStart, $segmentEnd - $segmentStart)
+        # The source starts each film on a new line and pads the title / country separator.
+        # Slashes inside titles are not separators, and intro prose is not part of a title.
+        $pattern = '(?m)^[^\S\r\n]*(?<title>[^\r\n]{2,160}?)[^\S\r\n]+/[^\S\r\n]+[^()/\r\n]{2,180}\s+\((?<credits>[^)]+)\)\s*[\u2013\u2014-]+'
+        foreach ($match in [regex]::Matches($segment, $pattern)) {
+            $title = Repair-MojibakeText (($match.Groups["title"].Value -replace '\s+', ' ').Trim())
             $credits = $match.Groups["credits"].Value
             $director = $null
-            if ($credits -match 'Directors?[^:]{0,80}:\s*(?<director>.+?)(,\s*(Screenwriters?|Producers?|Producer|Screenwriter):|$)') {
-                $director = Repair-MojibakeText ($Matches.director.Trim())
+            # Commas separate both roles and names. Stop only at another role label followed by a colon.
+            $creditPattern = "(?:^|,\s*)(?<roles>$roleLabel)\s*:\s*(?<names>.+?)(?=,\s*$roleLabel\s*:|$)"
+            foreach ($credit in [regex]::Matches($credits, $creditPattern, 'IgnoreCase')) {
+                if ($credit.Groups["roles"].Value -match '\b(?:Co-)?Direct\s*ors?\b') {
+                    $director = Repair-MojibakeText ($credit.Groups["names"].Value.Trim())
+                    break
+                }
             }
 
             if (-not [string]::IsNullOrWhiteSpace($title) -and -not [string]::IsNullOrWhiteSpace($director)) {
@@ -1779,7 +1776,7 @@ function ConvertFrom-LineupHtml {
         [switch]$WinnerOnly
     )
 
-    $text = ConvertTo-PlainText $Html
+    $text = ConvertTo-PlainText -Html $Html -PreserveInlineAdjacency:($Parser -eq "sundance_article")
     $allowedSections = @()
     if ($Parser -eq "cannes_selection") {
         $allowedSections = @("In Competition - Feature films", "Un Certain Regard")
@@ -1954,6 +1951,20 @@ function Get-FestivalLineupRecords {
                 $sectionScope = @((Get-ObjectProperty $source "sectionScope" @()) | ForEach-Object { [string]$_ })
                 $winnerOnly = [bool](Get-ObjectProperty $source "winnerOnly" $false)
                 $parsed = ConvertFrom-LineupHtml -Html $html -Festival $festival.name -Region $festival.region -SourceUrl $url -Parser $parser -Year $year -SectionScope $sectionScope -WinnerOnly:$winnerOnly
+                $expectedSectionCounts = Get-ObjectProperty $source "expectedSectionCounts"
+                if ($parser -eq "sundance_article" -and $null -ne $expectedSectionCounts) {
+                    $countErrors = @(
+                        foreach ($entry in $expectedSectionCounts.PSObject.Properties) {
+                            $actual = @($parsed | Where-Object { $_.section -eq $entry.Name }).Count
+                            if ($actual -ne [int]$entry.Value) {
+                                "$($entry.Name): expected $($entry.Value), got $actual"
+                            }
+                        }
+                    )
+                    if ($countErrors.Count -gt 0) {
+                        throw "Sundance $year section count mismatch ($($countErrors -join '; ')); no records from this source will be imported."
+                    }
+                }
                 foreach ($record in @($parsed)) {
                     $records.Add($record)
                 }
@@ -2915,16 +2926,32 @@ function Set-KnownFestivalFilmIdentity {
     param([object[]]$Films = @())
 
     foreach ($film in $Films) {
-        if ($null -eq $film -or (Get-RecordPremiereYear -Film $film) -ne 2025) { continue }
+        if ($null -eq $film) { continue }
         $festival = [string](Get-ObjectProperty $film "festival" "")
         $title = ConvertTo-NormalizedTitle (Get-ObjectProperty $film "title" "")
         $director = ConvertTo-NormalizedTitle (Get-ObjectProperty $film "director" "")
-        if ($festival -notin @("Busan", "Venice") -or $title -notin @("girl", "nuhai girl") -or $director -ne "shu qi") { continue }
+        $festivalYear = ConvertTo-OptionalInt (Get-ObjectProperty $film "festival_year" (Get-ObjectProperty $film "year" $null))
 
-        # Both official 2025 lineups list Shu Qi's film, not Hille Norden's Smalltown Girl.
+        if ($festivalYear -eq 2026 -and $festival -in @("Sundance", "Berlinale") -and $title -eq "josephine" -and $director -eq "beth de araujo") {
+            # The two festivals use different film years for the same Beth de Araujo feature.
+            $verifiedTmdbId = 1299329
+            $verifiedImdbId = "tt32321285"
+        }
+        elseif ($festivalYear -eq 2026 -and $festival -eq "Sundance" -and $title -eq "the musical" -and $director -eq "giselle bonilla") {
+            # Corrected credits must not make later lineup-only runs fall back to a new title key.
+            $verifiedTmdbId = 1579941
+            $verifiedImdbId = "tt37775809"
+        }
+        elseif ((Get-RecordPremiereYear -Film $film) -eq 2025 -and $festival -in @("Busan", "Venice") -and $title -in @("girl", "nuhai girl") -and $director -eq "shu qi") {
+            # Both official 2025 lineups list Shu Qi's film, not Hille Norden's Smalltown Girl.
+            $verifiedTmdbId = 1357759
+            $verifiedImdbId = "tt33396536"
+        }
+        else { continue }
+
         $imdbId = [string](Get-ObjectProperty $film "imdb_id" "")
         $tmdbId = ConvertTo-OptionalInt (Get-ObjectProperty $film "tmdb_id" $null)
-        if (($imdbId -and $imdbId -ne "tt33396536") -or ($tmdbId -gt 0 -and $tmdbId -ne 1357759)) {
+        if (($imdbId -and $imdbId -ne $verifiedImdbId) -or ($tmdbId -gt 0 -and $tmdbId -ne $verifiedTmdbId)) {
             foreach ($field in @("poster_url", "overview", "metadata_source", "rating_source", "imdb_rating_checked_at")) {
                 Set-RecordProperty -Record $film -Name $field -Value ""
             }
@@ -2933,8 +2960,8 @@ function Set-KnownFestivalFilmIdentity {
             }
         }
 
-        Set-RecordProperty -Record $film -Name "imdb_id" -Value "tt33396536"
-        Set-RecordProperty -Record $film -Name "tmdb_id" -Value 1357759
+        Set-RecordProperty -Record $film -Name "imdb_id" -Value $verifiedImdbId
+        Set-RecordProperty -Record $film -Name "tmdb_id" -Value $verifiedTmdbId
         Set-RecordProperty -Record $film -Name "match_confidence" -Value 1.0
     }
 }
