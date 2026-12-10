@@ -1,0 +1,25 @@
+{
+    "festivals":  [
+                      {
+                          "name":  "Sundance",
+                          "region":  "United States",
+                          "enabled":  true,
+                          "lineupWindow":  {
+                                               "startMonth":  11,
+                                               "endMonth":  2
+                                           },
+                          "sources":  [
+                                          {
+                                              "url":  "https://www.sundance.org/blogs/2027-sundance-film-festival-announces-feature-film-and-episodic-program-ahead-of-its-first-edition-in-boulder-colorado/",
+                                              "parser":  "sundance_article",
+                                              "year":  2027,
+                                              "expectedSectionCounts":  {
+                                                                            "U.S. DRAMATIC COMPETITION":  12,
+                                                                            "WORLD CINEMA DRAMATIC COMPETITION":  12,
+                                                                            "NEXT":  8
+                                                                        }
+                                          }
+                                      ]
+                      }
+                  ]
+}
