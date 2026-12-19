@@ -1647,6 +1647,7 @@ Remove-Item -LiteralPath $imdbStateDir -Recurse -Force
 
 & (Join-Path $PSScriptRoot "Test-YtsSync.ps1")
 & (Join-Path $PSScriptRoot "Test-CatalogPipeline.ps1")
+& (Join-Path $PSScriptRoot "Test-VerifiedPremiere.ps1")
 
 if ($Script:Failures -gt 0) {
     throw "$Script:Failures test(s) failed."

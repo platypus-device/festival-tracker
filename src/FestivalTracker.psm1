@@ -2985,10 +2985,26 @@ function Get-CanonicalFilmKey {
     return "title:${yearPart}:$(ConvertTo-NormalizedTitle $Film.title):$(ConvertTo-NormalizedTitle $director)"
 }
 
+function Get-VerifiedWorldPremiere {
+    param([Parameter(Mandatory = $true)][object]$Film)
+
+    $key = [string](Get-ObjectProperty $Film "canonical_key" "")
+    $tmdb = ConvertTo-OptionalInt (Get-ObjectProperty $Film "tmdb_id" $null)
+    $imdb = [string](Get-ObjectProperty $Film "imdb_id" (Get-ObjectProperty $Film "imdbId" ""))
+    if (($key -eq "tmdb:1299329" -or $tmdb -eq 1299329 -or $imdb -eq "tt32321285") -and
+        ($null -eq $tmdb -or $tmdb -eq 1299329) -and
+        ([string]::IsNullOrWhiteSpace($imdb) -or $imdb -eq "tt32321285")) {
+        # Josephine: Sundance world premiere (2026-01-23); Berlinale's USA 2025 is the film year.
+        # https://www.sundance.org/blogs/2026-sundance-film-festival-announces-award-winners
+        return @{ year = 2026; source = "sundance_world_premiere" }
+    }
+}
+
 function New-CanonicalFilmFromSelection {
     param([Parameter(Mandatory = $true)][object]$Selection)
 
     $canonicalKey = Get-CanonicalFilmKey -Film $Selection
+    $verifiedPremiere = Get-VerifiedWorldPremiere -Film $Selection
     [pscustomobject]@{
         id = New-StableId "film|$canonicalKey"
         canonical_key = $canonicalKey
@@ -2996,9 +3012,9 @@ function New-CanonicalFilmFromSelection {
         original_title = [string](Get-ObjectProperty $Selection "original_title" (Get-ObjectProperty $Selection "title" ""))
         director = [string](Get-ObjectProperty $Selection "director" "")
         film_year = ConvertTo-OptionalInt (Get-ObjectProperty $Selection "film_year" $null)
-        premiere_year = Get-RecordPremiereYear -Film $Selection
+        premiere_year = if ($verifiedPremiere) { $verifiedPremiere.year } else { Get-RecordPremiereYear -Film $Selection }
         release_year = Get-RecordReleaseYear -Film $Selection
-        year_source = Get-RecordYearSource -Film $Selection
+        year_source = if ($verifiedPremiere) { $verifiedPremiere.source } else { Get-RecordYearSource -Film $Selection }
         tmdb_id = ConvertTo-OptionalInt (Get-ObjectProperty $Selection "tmdb_id" $null)
         imdb_id = [string](Get-ObjectProperty $Selection "imdb_id" "")
         match_confidence = ConvertTo-OptionalDouble (Get-ObjectProperty $Selection "match_confidence" $null)
@@ -3906,6 +3922,11 @@ function Sync-NotionCanonicalFilm {
         [switch]$CatalogOnly
     )
 
+    $verifiedPremiere = Get-VerifiedWorldPremiere -Film $Film
+    if ($verifiedPremiere) {
+        Set-RecordProperty -Record $Film -Name "premiere_year" -Value $verifiedPremiere.year
+        Set-RecordProperty -Record $Film -Name "year_source" -Value $verifiedPremiere.source
+    }
     $properties = ConvertTo-NotionCanonicalFilmProperties -Film $Film -CatalogOnly:$CatalogOnly
     $page = $null
     if (-not [string]::IsNullOrWhiteSpace([string](Get-ObjectProperty $Film "notion_page_id" ""))) {
@@ -3945,6 +3966,11 @@ function Sync-NotionCanonicalFilm {
         }
     }
     else {
+        if ($verifiedPremiere) {
+            # Selection order must not replace the original canonical film or release year.
+            $properties.Remove("Film Year")
+            $properties.Remove("Release Year")
+        }
         $changedProperties = Get-NotionChangedProperties -DesiredProperties $properties -Page $page
         $body = @{}
         if ($changedProperties.Count -gt 0) { $body["properties"] = $changedProperties }

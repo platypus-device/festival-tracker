@@ -31,6 +31,19 @@ function Get-RepairTargetYears {
         $festival = [string](@($Film.selections | ForEach-Object { $_.festival } | Where-Object { $_ } | Select-Object -First 1))
     }
 
+    $verifiedPremiere = Get-VerifiedWorldPremiere -Film $Film
+    if ($verifiedPremiere) {
+        $currentSource = [string](Get-ObjectProperty $Film "yearSource" (Get-ObjectProperty $Film "year_source" ""))
+        return [pscustomobject]@{
+            premiereYear = $verifiedPremiere.year
+            releaseYear = $releaseYear
+            filmYear = $filmYear
+            yearSource = $verifiedPremiere.source
+            premiereOnly = $true
+            needsRepair = ($premiereYear -ne $verifiedPremiere.year -or $currentSource -ne $verifiedPremiere.source)
+        }
+    }
+
     $targetReleaseYear = $releaseYear
     if ($null -eq $targetReleaseYear -and $null -ne $filmYear -and $null -ne $minFestivalYear -and $filmYear -gt $minFestivalYear) {
         $targetReleaseYear = $filmYear
@@ -123,11 +136,13 @@ if ($UseNotion) {
         if ($Apply) {
             $properties = @{
                 "Premiere Year" = @{ number = $target.premiereYear }
-                "Film Year" = @{ number = $target.filmYear }
                 "Year Source" = New-RichTextProperty $target.yearSource
             }
-            if ($null -ne $target.releaseYear) {
-                $properties["Release Year"] = @{ number = $target.releaseYear }
+            if (-not $target.premiereOnly) {
+                $properties["Film Year"] = @{ number = $target.filmYear }
+                if ($null -ne $target.releaseYear) {
+                    $properties["Release Year"] = @{ number = $target.releaseYear }
+                }
             }
             Invoke-NotionRequest -Method "PATCH" -Path "/v1/pages/$($film.notion_page_id)" -Body @{ properties = $properties } | Out-Null
         }
@@ -147,8 +162,10 @@ else {
         $repairs.Add((New-YearRepairRow -Film $film -Target $target -FestivalYears $festivalYears)) | Out-Null
         if ($Apply) {
             Set-RecordProperty -Record $film -Name "premiereYear" -Value $target.premiereYear
-            Set-RecordProperty -Record $film -Name "filmYear" -Value $target.filmYear
-            Set-RecordProperty -Record $film -Name "releaseYear" -Value $target.releaseYear
+            if (-not $target.premiereOnly) {
+                Set-RecordProperty -Record $film -Name "filmYear" -Value $target.filmYear
+                Set-RecordProperty -Record $film -Name "releaseYear" -Value $target.releaseYear
+            }
             Set-RecordProperty -Record $film -Name "yearSource" -Value $target.yearSource
         }
     }
